@@ -15,6 +15,7 @@ import io.tebex.sdk.platform.PlatformType;
 import io.tebex.sdk.platform.config.ServerPlatformConfig;
 import io.tebex.sdk.util.CommandResult;
 import org.bukkit.Bukkit;
+import org.bukkit.ChatColor;
 import org.bukkit.Material;
 import org.bukkit.command.CommandException;
 import org.bukkit.entity.Player;
@@ -46,6 +47,37 @@ public class BukkitPluginPlatform extends BasePluginPlatform {
 
     public PurchaseGuard getPurchaseGuard() {
         return purchaseGuard;
+    }
+
+    /**
+     * Starts a checkout for a player from any shop interface: authorises it, tells the player
+     * the outcome, and when allowed sends the checkout link once Tebex has created it.
+     *
+     * <p>The one path every shop goes through, so none can start a checkout the others would
+     * refuse. Closing the interface is left to the caller, which knows what it has open.</p>
+     */
+    public PurchaseGuard.Result startCheckout(Player player, int packageId) {
+        PurchaseGuard.Result authorisation = purchaseGuard.authorise(packageId, player.getName());
+
+        if (!authorisation.getMessage().isEmpty()) {
+            player.sendMessage(formatMessage(authorisation.getMessage()));
+        }
+
+        if (!authorisation.isAllowed()) {
+            debug("Refused checkout of package " + packageId + " for "
+                    + player.getName() + ": " + authorisation.getDecision());
+            return authorisation;
+        }
+
+        getSDK().createCheckoutUrl(packageId, player.getName())
+                .thenAccept(checkout -> sendCheckoutLink(player.getName(), checkout.getUrl()))
+                .exceptionally(ex -> {
+                    player.sendMessage(ChatColor.RED
+                            + "Failed to create checkout URL. Please contact an administrator.");
+                    return null;
+                });
+
+        return authorisation;
     }
 
     public SpendTracker getSpendTracker() {

@@ -351,6 +351,20 @@ public abstract class BasePluginPlatform implements PluginPlatform {
         return null;
     }
 
+    /**
+     * Whether this player joined through Floodgate (Bedrock). Silent when Floodgate is not
+     * installed, unlike the command-placeholder path, which warns because it was handed an XUID
+     * it cannot resolve.
+     */
+    public final boolean isBedrockPlayer(UUID playerUniqueId) {
+        if (playerUniqueId == null) return false;
+        try {
+            return FloodgateApi.getInstance().isFloodgatePlayer(playerUniqueId);
+        } catch (Throwable notInstalled) {
+            return false;
+        }
+    }
+
     private boolean isOnlineFloodgatePlayer(String playerName) {
         UUID playerUniqueId = getPlayerUniqueId(playerName);
         if (playerUniqueId == null) {
@@ -630,6 +644,7 @@ public abstract class BasePluginPlatform implements PluginPlatform {
         defaults.put("free-packages.reminder.enabled", true);
         defaults.put("free-packages.reminder.interval-minutes", 10);
         defaults.put("free-packages.reminder.message", DEFAULT_FREE_REMINDER_MESSAGE);
+        defaults.put("gui.cursor.enabled", true);
         defaults.put("gui.dialog.sprite-version-check", true);
         defaults.put("gui.dialog.cheesecore", true);
         defaults.put("gui.dialog.approximate-sprites", true);

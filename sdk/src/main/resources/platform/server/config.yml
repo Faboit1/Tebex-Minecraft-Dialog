@@ -155,6 +155,11 @@ gui:
     sub-category:
       title: "Viewing %sub_category% (%category%)"
       rows: 1
+  # A cursor-driven shop from another plugin (CursorMenus). When one is installed, /buy opens it
+  # instead of the dialog shop; Bedrock players, and everyone when this is false, get the dialog
+  # or chest shop as before. "/buy package <id>" always goes straight to checkout.
+  cursor:
+    enabled: true
   dialog:
     enabled: true
     sprites: true
