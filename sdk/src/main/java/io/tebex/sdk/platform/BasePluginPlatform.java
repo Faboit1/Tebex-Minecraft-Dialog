@@ -88,6 +88,9 @@ public abstract class BasePluginPlatform implements PluginPlatform {
                 ServerInformation.Store store = serverInformation.getStore();
 
                 info(String.format("Connected to %s - %s server.", server.getName(), store.getGameType()));
+                if (!isCommandDeliveryEnabled()) {
+                    info("Command delivery is off (deliver-commands: false). This server shows the store but leaves purchases for your other servers to deliver.");
+                }
                 createPluginEvent(EnumEventLevel.INFO, "Server init");
                 setStoreInfo(serverInformation);
                 setSetup(true);
@@ -127,6 +130,17 @@ public abstract class BasePluginPlatform implements PluginPlatform {
         if(!isSetup()) {
             debug("Tebex is not set up. Skipping check.");
             executeAsyncLater(this::performCheck, checkInterval, TimeUnit.SECONDS);
+            return forceCheckOutput;
+        }
+
+        if (!isCommandDeliveryEnabled()) {
+            // Keep the loop alive without calling the API, so turning delivery back on
+            // with a reload takes effect at the next check.
+            if (useRemoteNextCheck) {
+                executeAsyncLater(this::performCheck, checkInterval, TimeUnit.SECONDS);
+            } else {
+                info("Command delivery is off on this server (deliver-commands: false), so nothing was checked.");
+            }
             return forceCheckOutput;
         }
 
@@ -197,6 +211,8 @@ public abstract class BasePluginPlatform implements PluginPlatform {
 
     public final CompletableFuture<Void> handleOnlineCommands(QueuedPlayer player) {
         if(! isSetup()) return CompletableFuture.completedFuture(null);
+
+        if (!isCommandDeliveryEnabled()) return CompletableFuture.completedFuture(null);
 
         debug("Processing online commands for player '" + player.getName() + "'...");
         Object playerId = getPlayerId(player.getName(), UUIDUtil.mojangIdToJavaId(player.getUuid()));
@@ -398,7 +414,7 @@ public abstract class BasePluginPlatform implements PluginPlatform {
      * @param commands The commands to process.
      */
     public final void processOnlineCommands(QueuedPlayer player, Object playerId, List<QueuedCommand> commands) {
-        if(! isSetup()) return;
+        if(! isSetup() || !isCommandDeliveryEnabled()) return;
 
         String playerName = player.getName();
         boolean hasInventorySpace = true;
@@ -459,7 +475,7 @@ public abstract class BasePluginPlatform implements PluginPlatform {
     }
 
     public final void handleOfflineCommands() {
-        if(! isSetup()) return;
+        if(! isSetup() || !isCommandDeliveryEnabled()) return;
 
         getSDK().getOfflineCommands().thenAccept(offlineData -> {
             if(offlineData.getCommands().isEmpty()) {
@@ -600,6 +616,7 @@ public abstract class BasePluginPlatform implements PluginPlatform {
         config.setProxyMode(configFile.getBoolean("server.proxy", false));
         config.setAutoReportEnabled(configFile.getBoolean("auto-report-enabled", true));
         config.setCheckIntervalSeconds(configFile.getInt("check-interval", 3));
+        config.setDeliverCommands(configFile.getBoolean("deliver-commands", true));
 
         config.setCheckoutMessage(configFile.getString("messages.checkout", DEFAULT_CHECKOUT_MESSAGE));
         config.setBedrockCheckoutMessage(configFile.getString("messages.checkout-bedrock", DEFAULT_BEDROCK_CHECKOUT_MESSAGE));
@@ -616,6 +633,7 @@ public abstract class BasePluginPlatform implements PluginPlatform {
     private void applyMissingConfigDefaults(YamlDocument configFile) {
         Map<String, Object> defaults = new LinkedHashMap<>();
         defaults.put("check-interval", 3);
+        defaults.put("deliver-commands", true);
         defaults.put("messages.checkout", DEFAULT_CHECKOUT_MESSAGE);
         defaults.put("messages.checkout-bedrock", DEFAULT_BEDROCK_CHECKOUT_MESSAGE);
         defaults.put("headless-token", "");
@@ -877,6 +895,14 @@ public abstract class BasePluginPlatform implements PluginPlatform {
      */
     public IPlatformConfig getPlatformConfig() {
         return config;
+    }
+
+    /**
+     * Whether this server runs purchase commands. When {@code deliver-commands} is false the
+     * queue is never fetched, so another server sharing the secret key gets every delivery.
+     */
+    public final boolean isCommandDeliveryEnabled() {
+        return !(config instanceof ServerPlatformConfig) || ((ServerPlatformConfig) config).isDeliverCommands();
     }
 
     public int getCheckIntervalSeconds() {

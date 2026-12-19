@@ -12,6 +12,12 @@ buy-command:
 # Default: 3
 check-interval: 3
 
+# Whether this server runs purchase commands (ranks, keys, items) from the store.
+# Set to false on a test or staging server that uses the same secret key as your main
+# server: it still shows the store and /buy, but never claims a delivery, so every
+# purchase is delivered on the main server as usual.
+deliver-commands: true
+
 # Whether to check for updates or not.
 check-for-updates: true
 

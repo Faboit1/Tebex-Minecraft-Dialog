@@ -23,6 +23,13 @@ public class ServerPlatformConfig implements IPlatformConfig {
     private boolean autoReportEnabled;
     private int checkIntervalSeconds;
 
+    /**
+     * Whether this server runs and claims purchase commands from the store's queue.
+     * Off on a test server that shares the main server's secret key, so it can show
+     * the store without taking deliveries away from the main server.
+     */
+    private boolean deliverCommands = true;
+
     private String checkoutMessage;
     private String bedrockCheckoutMessage;
 

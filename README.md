@@ -83,6 +83,8 @@ On servers running MC 1.21.6+, the `/buy` command opens a dialog window instead 
 
 Purchase commands are fulfilled automatically every 3 seconds by default (configurable via `check-interval` in `config.yml`). Store listings refresh every 5 minutes.
 
+**Test servers on the same store.** A server that uses your main server's secret key would also claim purchase commands, so some deliveries would run on the test server instead. Set `deliver-commands: false` in the test server's `config.yml`: it still shows the store and `/buy`, but never fetches the command queue, so every purchase is delivered by the main server.
+
 ## Cursor shop (CursorMenus)
 
 On Paper 26.2 or newer, installing the **CursorMenus** plugin alongside this one turns `/buy` into
