@@ -4,16 +4,15 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import io.tebex.plugin.BukkitPluginPlatform;
 import io.tebex.plugin.manager.FreePackageTracker;
-import io.tebex.plugin.manager.PurchaseGuard;
 import io.tebex.plugin.util.CheeseCoreSprites;
 import io.tebex.plugin.util.ComponentUtil;
+import io.tebex.plugin.util.Descriptions;
 import io.tebex.plugin.util.FoliaUtil;
 import io.tebex.plugin.util.MaterialUtil;
 import io.tebex.plugin.util.SpriteUtil;
 import io.tebex.sdk.obj.Category;
 import io.tebex.sdk.obj.CategoryPackage;
 import io.tebex.sdk.obj.ICategory;
-import io.tebex.sdk.obj.StoreDescriptions;
 import io.tebex.sdk.obj.SubCategory;
 import org.bukkit.Bukkit;
 import org.bukkit.ChatColor;
@@ -201,30 +200,11 @@ public class DialogGUI {
 
     public void openPackage(Player player, int packageId) {
         // The button's command is public, so a player can run "buy package <id>" by hand
-        // as often as they like. Authorisation has to happen here, not where the label
-        // was drawn.
-        PurchaseGuard.Result authorisation =
-                platform.getPurchaseGuard().authorise(packageId, player.getName());
-
-        if (!authorisation.getMessage().isEmpty()) {
-            player.sendMessage(platform.formatMessage(authorisation.getMessage()));
+        // as often as they like. Authorisation happens in startCheckout, not where the
+        // label was drawn.
+        if (platform.startCheckout(player, packageId).isAllowed()) {
+            player.closeInventory();
         }
-
-        if (!authorisation.isAllowed()) {
-            platform.debug("Refused checkout of package " + packageId + " for "
-                    + player.getName() + ": " + authorisation.getDecision());
-            return;
-        }
-
-        player.closeInventory();
-        platform.getSDK().createCheckoutUrl(packageId, player.getName())
-                .thenAccept(checkout -> {
-                    platform.sendCheckoutLink(player.getName(), checkout.getUrl());
-                }).exceptionally(ex -> {
-                    player.sendMessage(ChatColor.RED
-                            + "Failed to create checkout URL. Please contact an administrator.");
-                    return null;
-                });
     }
 
     private boolean categoryHasFreeForPlayer(Category category, String playerName) {
@@ -365,20 +345,13 @@ public class DialogGUI {
     private boolean addTooltip(JsonObject action, String description, String section, int id) {
         if (!cfgBool("gui.dialog.tooltips.enabled", true)) return false;
 
-        // Config first, then the Headless API, then whatever the listing carried. The
-        // plugin API has no description field at all, so on most stores the listing text
-        // is empty and the Headless API is the only source that returns anything.
-        String configured = cfg("gui.dialog.tooltips." + section + "." + id, "");
-        String text;
-        if (configured != null && !configured.isEmpty()) {
-            text = configured;
-        } else {
-            StoreDescriptions descriptions = platform.getStoreDescriptions();
-            String headless = "categories".equals(section)
-                    ? descriptions.forCategory(id)
-                    : descriptions.forPackage(id);
-            text = stripHtml(!headless.isEmpty() ? headless : description);
-        }
+        // Hand-set text is shown as written; store text is cut down, because a full package
+        // description can run to several paragraphs, which makes for an unusable hover.
+        String configured = Descriptions.configured(platform, section, id);
+        String text = !configured.isEmpty()
+                ? configured
+                : Descriptions.truncate(Descriptions.fromStore(platform, section, id, description),
+                        Math.max(0, cfgInt("gui.dialog.tooltips.max-length", 256)));
 
         if (text.isEmpty()) return false;
 
@@ -398,42 +371,6 @@ public class DialogGUI {
         JsonObject exitAction = new JsonObject();
         exitAction.add("label", ComponentUtil.parse(cfg("gui.dialog.close-button", "Close")));
         return exitAction;
-    }
-
-    /**
-     * Turns a store description into tooltip text. Headless API descriptions are HTML, so
-     * block breaks become newlines before tags are dropped, entities are decoded, and the
-     * result is capped — a full package description can run to several paragraphs, which
-     * makes for an unusable hover.
-     */
-    private String stripHtml(String html) {
-        if (html == null || html.isEmpty()) return "";
-
-        String text = html
-                .replaceAll("(?i)<br\\s*/?>", "\n")
-                .replaceAll("(?i)</(p|div|li|h[1-6])>", "\n")
-                .replaceAll("<[^>]*>", "");
-
-        text = text
-                .replace("&nbsp;", " ")
-                .replace("&amp;", "&")
-                .replace("&lt;", "<")
-                .replace("&gt;", ">")
-                .replace("&quot;", "\"")
-                .replace("&#39;", "'");
-
-        // Collapse the runs of blank lines that stripping block tags leaves behind.
-        text = text.replaceAll("[ \\t]+", " ")
-                .replaceAll(" ?\n ?", "\n")
-                .replaceAll("\n{2,}", "\n")
-                .trim();
-
-        int limit = Math.max(0, cfgInt("gui.dialog.tooltips.max-length", 256));
-        if (limit > 0 && text.length() > limit) {
-            text = text.substring(0, limit).trim() + "...";
-        }
-
-        return text;
     }
 
     private String cfg(String path, String defaultValue) {

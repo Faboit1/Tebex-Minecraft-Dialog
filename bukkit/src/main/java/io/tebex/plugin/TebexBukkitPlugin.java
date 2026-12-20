@@ -2,6 +2,7 @@ package io.tebex.plugin;
 
 import com.google.common.collect.Lists;
 import dev.dejvokep.boostedyaml.YamlDocument;
+import io.tebex.plugin.api.TebexShop;
 import io.tebex.plugin.command.BuyCommand;
 import io.tebex.plugin.command.FreeReminderCommand;
 import io.tebex.plugin.command.TebexCommandExecutor;
@@ -11,6 +12,7 @@ import io.tebex.plugin.manager.CooldownManager;
 import io.tebex.plugin.manager.FreePackageTracker;
 import io.tebex.plugin.placeholder.BukkitNamePlaceholder;
 import io.tebex.plugin.placeholder.TebexPlaceholderExpansion;
+import io.tebex.plugin.shop.TebexShopService;
 import io.tebex.plugin.util.FoliaUtil;
 import io.tebex.plugin.util.MiniMessageUtil;
 import io.tebex.sdk.Tebex;
@@ -23,6 +25,7 @@ import org.bukkit.command.CommandMap;
 import org.bukkit.command.PluginCommand;
 import org.bukkit.entity.Player;
 import org.bukkit.event.Listener;
+import org.bukkit.plugin.ServicePriority;
 import org.bukkit.plugin.java.JavaPlugin;
 
 import java.io.File;
@@ -77,6 +80,10 @@ public final class TebexBukkitPlugin extends JavaPlugin {
             new TebexPlaceholderExpansion(platform).register();
         }
 
+        // Lets another plugin build its own shop interface on the store, e.g. CursorMenus.
+        getServer().getServicesManager().register(TebexShop.class, new TebexShopService(platform),
+                this, ServicePriority.Normal);
+
         FoliaUtil.runAsyncTimer(this, () -> {
             CooldownManager cm = platform.getCooldownManager();
             if (cm != null) cm.cleanup();
@@ -111,6 +118,8 @@ public final class TebexBukkitPlugin extends JavaPlugin {
 
     @Override
     public void onDisable() {
+        getServer().getServicesManager().unregisterAll(this);
+
         CooldownManager cm = platform != null ? platform.getCooldownManager() : null;
         if (cm != null) {
             cm.close();

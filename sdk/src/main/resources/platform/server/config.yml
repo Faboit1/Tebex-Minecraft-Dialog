@@ -12,6 +12,12 @@ buy-command:
 # Default: 3
 check-interval: 3
 
+# Whether this server runs purchase commands (ranks, keys, items) from the store.
+# Set to false on a test or staging server that uses the same secret key as your main
+# server: it still shows the store and /buy, but never claims a delivery, so every
+# purchase is delivered on the main server as usual.
+deliver-commands: true
+
 # Whether to check for updates or not.
 check-for-updates: true
 
@@ -30,6 +36,18 @@ messages:
   package-unknown: "<red>That package is not available."
   listing-unavailable: "<red>The store is still loading. Please try again in a moment."
   purchase-too-fast: "<red>Slow down a moment, then try again."
+  # Basket checkout: several packages paid for at once, offered by shop plugins built on
+  # Tebex's shop API. It needs headless-token below. The link uses the checkout messages above.
+  basket-empty: "<red>Your basket is empty."
+  basket-too-large: "<red>Your basket has too many items. Remove some and try again."
+  # %package% is the package's name. Free packages, and packages set to "disable quantity"
+  # in the Tebex panel, can only be bought once per checkout.
+  basket-quantity-unavailable: "<red>%package% can only be bought once per checkout."
+  # Shown when several packages are checked out but headless-token is empty or not working.
+  basket-unavailable: "<red>This store cannot check out several packages at once. Buy them one at a time."
+  # Shown when Tebex refuses to build the basket. %reason% is Tebex's explanation, which is
+  # also written to the console.
+  basket-failed: "<red>Could not create your checkout. Please try again, or contact an administrator if it keeps happening."
 
 # Public webstore identifier for the Tebex Headless API.
 #
@@ -155,6 +173,11 @@ gui:
     sub-category:
       title: "Viewing %sub_category% (%category%)"
       rows: 1
+  # A cursor-driven shop from another plugin (CursorMenus). When one is installed, /buy opens it
+  # instead of the dialog shop; Bedrock players, and everyone when this is false, get the dialog
+  # or chest shop as before. "/buy package <id>" always goes straight to checkout.
+  cursor:
+    enabled: true
   dialog:
     enabled: true
     sprites: true

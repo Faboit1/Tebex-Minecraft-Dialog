@@ -88,6 +88,9 @@ public abstract class BasePluginPlatform implements PluginPlatform {
                 ServerInformation.Store store = serverInformation.getStore();
 
                 info(String.format("Connected to %s - %s server.", server.getName(), store.getGameType()));
+                if (!isCommandDeliveryEnabled()) {
+                    info("Command delivery is off (deliver-commands: false). This server shows the store but leaves purchases for your other servers to deliver.");
+                }
                 createPluginEvent(EnumEventLevel.INFO, "Server init");
                 setStoreInfo(serverInformation);
                 setSetup(true);
@@ -127,6 +130,17 @@ public abstract class BasePluginPlatform implements PluginPlatform {
         if(!isSetup()) {
             debug("Tebex is not set up. Skipping check.");
             executeAsyncLater(this::performCheck, checkInterval, TimeUnit.SECONDS);
+            return forceCheckOutput;
+        }
+
+        if (!isCommandDeliveryEnabled()) {
+            // Keep the loop alive without calling the API, so turning delivery back on
+            // with a reload takes effect at the next check.
+            if (useRemoteNextCheck) {
+                executeAsyncLater(this::performCheck, checkInterval, TimeUnit.SECONDS);
+            } else {
+                info("Command delivery is off on this server (deliver-commands: false), so nothing was checked.");
+            }
             return forceCheckOutput;
         }
 
@@ -197,6 +211,8 @@ public abstract class BasePluginPlatform implements PluginPlatform {
 
     public final CompletableFuture<Void> handleOnlineCommands(QueuedPlayer player) {
         if(! isSetup()) return CompletableFuture.completedFuture(null);
+
+        if (!isCommandDeliveryEnabled()) return CompletableFuture.completedFuture(null);
 
         debug("Processing online commands for player '" + player.getName() + "'...");
         Object playerId = getPlayerId(player.getName(), UUIDUtil.mojangIdToJavaId(player.getUuid()));
@@ -351,6 +367,20 @@ public abstract class BasePluginPlatform implements PluginPlatform {
         return null;
     }
 
+    /**
+     * Whether this player joined through Floodgate (Bedrock). Silent when Floodgate is not
+     * installed, unlike the command-placeholder path, which warns because it was handed an XUID
+     * it cannot resolve.
+     */
+    public final boolean isBedrockPlayer(UUID playerUniqueId) {
+        if (playerUniqueId == null) return false;
+        try {
+            return FloodgateApi.getInstance().isFloodgatePlayer(playerUniqueId);
+        } catch (Throwable notInstalled) {
+            return false;
+        }
+    }
+
     private boolean isOnlineFloodgatePlayer(String playerName) {
         UUID playerUniqueId = getPlayerUniqueId(playerName);
         if (playerUniqueId == null) {
@@ -384,7 +414,7 @@ public abstract class BasePluginPlatform implements PluginPlatform {
      * @param commands The commands to process.
      */
     public final void processOnlineCommands(QueuedPlayer player, Object playerId, List<QueuedCommand> commands) {
-        if(! isSetup()) return;
+        if(! isSetup() || !isCommandDeliveryEnabled()) return;
 
         String playerName = player.getName();
         boolean hasInventorySpace = true;
@@ -445,7 +475,7 @@ public abstract class BasePluginPlatform implements PluginPlatform {
     }
 
     public final void handleOfflineCommands() {
-        if(! isSetup()) return;
+        if(! isSetup() || !isCommandDeliveryEnabled()) return;
 
         getSDK().getOfflineCommands().thenAccept(offlineData -> {
             if(offlineData.getCommands().isEmpty()) {
@@ -586,6 +616,7 @@ public abstract class BasePluginPlatform implements PluginPlatform {
         config.setProxyMode(configFile.getBoolean("server.proxy", false));
         config.setAutoReportEnabled(configFile.getBoolean("auto-report-enabled", true));
         config.setCheckIntervalSeconds(configFile.getInt("check-interval", 3));
+        config.setDeliverCommands(configFile.getBoolean("deliver-commands", true));
 
         config.setCheckoutMessage(configFile.getString("messages.checkout", DEFAULT_CHECKOUT_MESSAGE));
         config.setBedrockCheckoutMessage(configFile.getString("messages.checkout-bedrock", DEFAULT_BEDROCK_CHECKOUT_MESSAGE));
@@ -602,6 +633,7 @@ public abstract class BasePluginPlatform implements PluginPlatform {
     private void applyMissingConfigDefaults(YamlDocument configFile) {
         Map<String, Object> defaults = new LinkedHashMap<>();
         defaults.put("check-interval", 3);
+        defaults.put("deliver-commands", true);
         defaults.put("messages.checkout", DEFAULT_CHECKOUT_MESSAGE);
         defaults.put("messages.checkout-bedrock", DEFAULT_BEDROCK_CHECKOUT_MESSAGE);
         defaults.put("headless-token", "");
@@ -626,10 +658,16 @@ public abstract class BasePluginPlatform implements PluginPlatform {
         defaults.put("messages.package-unknown", "<red>That package is not available.");
         defaults.put("messages.listing-unavailable", "<red>The store is still loading. Please try again in a moment.");
         defaults.put("messages.purchase-too-fast", "<red>Slow down a moment, then try again.");
+        defaults.put("messages.basket-empty", "<red>Your basket is empty.");
+        defaults.put("messages.basket-too-large", "<red>Your basket has too many items. Remove some and try again.");
+        defaults.put("messages.basket-quantity-unavailable", "<red>%package% can only be bought once per checkout.");
+        defaults.put("messages.basket-unavailable", "<red>This store cannot check out several packages at once. Buy them one at a time.");
+        defaults.put("messages.basket-failed", "<red>Could not create your checkout. Please try again, or contact an administrator if it keeps happening.");
         defaults.put("free-packages.cooldowns", new LinkedHashMap<String, Object>());
         defaults.put("free-packages.reminder.enabled", true);
         defaults.put("free-packages.reminder.interval-minutes", 10);
         defaults.put("free-packages.reminder.message", DEFAULT_FREE_REMINDER_MESSAGE);
+        defaults.put("gui.cursor.enabled", true);
         defaults.put("gui.dialog.sprite-version-check", true);
         defaults.put("gui.dialog.cheesecore", true);
         defaults.put("gui.dialog.approximate-sprites", true);
@@ -669,10 +707,18 @@ public abstract class BasePluginPlatform implements PluginPlatform {
         return storeDescriptions;
     }
 
+    /**
+     * The configured {@code headless-token}, the store's public webstore identifier, trimmed.
+     * Empty when none is set or this platform has no server config.
+     */
+    public final String getHeadlessToken() {
+        if (!(getPlatformConfig() instanceof ServerPlatformConfig)) return "";
+        String token = ((ServerPlatformConfig) getPlatformConfig()).getHeadlessToken();
+        return token == null ? "" : token.trim();
+    }
+
     public final void refreshListings() {
-        String headlessToken = getPlatformConfig() instanceof ServerPlatformConfig
-                ? ((ServerPlatformConfig) getPlatformConfig()).getHeadlessToken()
-                : null;
+        String headlessToken = getHeadlessToken();
 
         getSDK().getHeadlessDescriptions(headlessToken)
                 .thenAccept(descriptions -> storeDescriptions = descriptions)
@@ -862,6 +908,14 @@ public abstract class BasePluginPlatform implements PluginPlatform {
      */
     public IPlatformConfig getPlatformConfig() {
         return config;
+    }
+
+    /**
+     * Whether this server runs purchase commands. When {@code deliver-commands} is false the
+     * queue is never fetched, so another server sharing the secret key gets every delivery.
+     */
+    public final boolean isCommandDeliveryEnabled() {
+        return !(config instanceof ServerPlatformConfig) || ((ServerPlatformConfig) config).isDeliverCommands();
     }
 
     public int getCheckIntervalSeconds() {

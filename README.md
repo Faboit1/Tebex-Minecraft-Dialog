@@ -14,6 +14,9 @@ This is a fork of the official [Tebex-Minecraft](https://github.com/tebexio/Tebe
 ### Fork Features
 
 - **Dialog-based shop UI** using the Minecraft 1.21.6+ Dialog API (`/dialog show`)
+- **Cursor shop** on Paper 26.2+ with [CursorMenus](#cursor-shop-cursormenus) installed: a full-screen
+  menu with a mouse cursor, 3D item icons, sale and free badges, and a spend profile
+- **Shop API** so other plugins can build their own shop interface on the store
 - **Sprite icons** on buttons for item/block textures (MC 1.21.9+), resolved per client
   version via [CheeseCore](https://github.com/Faboit1/CheeseCore) when it is installed
 - **Folia and Canvas support** with reflection-based scheduler detection
@@ -35,6 +38,7 @@ This is a fork of the official [Tebex-Minecraft](https://github.com/tebexio/Tebe
 
 - [Quick start](#quick-start)
 - [How It Works](#how-it-works)
+- [Cursor shop (CursorMenus)](#cursor-shop-cursormenus)
 - [Dialog Configuration](#dialog-configuration)
   - [Tooltips](#tooltips) · [Sprite icons](#sprite-icons) · [Columns](#columns)
   - [Escape and back navigation](#escape-and-back-navigation) · [Text Formatting](#text-formatting)
@@ -44,6 +48,8 @@ This is a fork of the official [Tebex-Minecraft](https://github.com/tebexio/Tebe
 - [Installation and Setup](#installation-and-setup)
 - [Usage and Commands](#usage-and-commands)
 - [Compatibility](#compatibility)
+- [Shop API for developers](#shop-api-for-developers)
+  - [Basket checkout](#basket-checkout-api-2)
 - [Building](#building)
 
 ### Quick start
@@ -77,6 +83,39 @@ On servers running MC 1.21.6+, the `/buy` command opens a dialog window instead 
 - **Tooltips**: Hovering over a package button shows its description (if available from the store).
 
 Purchase commands are fulfilled automatically every 3 seconds by default (configurable via `check-interval` in `config.yml`). Store listings refresh every 5 minutes.
+
+**Test servers on the same store.** A server that uses your main server's secret key would also claim purchase commands, so some deliveries would run on the test server instead. Set `deliver-commands: false` in the test server's `config.yml`: it still shows the store and `/buy`, but never fetches the command queue, so every purchase is delivered by the main server.
+
+## Cursor shop (CursorMenus)
+
+On Paper 26.2 or newer, installing the **CursorMenus** plugin alongside this one turns `/buy` into
+a full-screen shop with a mouse cursor: the player's camera locks, a cursor follows their mouse,
+and the store is drawn in front of them with real 3D item icons. No resource pack or client mod.
+
+- **Store**: category cards, then subcategories and packages, then a package page with its full
+  description, price and a Buy button. Sales show the old price struck through with a `-25%` badge.
+- **Free**: everything the player can claim right now, from anywhere in the store.
+- **Profile**: what the player has spent in total, this month, this week and today.
+
+Buying closes the menu and the checkout link arrives in chat, exactly as in the dialog shop: the
+purchase goes through the same validation, so the cursor shop can never start a checkout the
+dialog shop would refuse.
+
+`/buy` hands over to the cursor shop automatically when CursorMenus is installed. You get the
+dialog shop instead when:
+
+- the player is on **Bedrock** (Floodgate): display-entity menus and mouse input don't exist there;
+- CursorMenus is not installed, or is off (`tebex.enabled: false` in its config);
+- you turn the hand-off off here:
+
+```yaml
+gui:
+  cursor:
+    enabled: true   # false = always use the dialog/chest shop
+```
+
+`/buy package <id>` always goes straight to checkout: it is the command the dialog's buttons run.
+The cursor shop's look, tab names and wording are configured in CursorMenus' own `config.yml`.
 
 ## Dialog Configuration
 
@@ -375,7 +414,9 @@ messages:
 ```
 
 `%url%` is the checkout link and `%player%` is the player's name. Setting a message to an empty
-string suppresses it. These apply to the Bukkit/Paper/Folia plugin; Fabric, NeoForge, and the
+string suppresses it. The refusal messages (`package-unknown`, `purchase-too-fast`, and the
+`basket-*` ones for [basket checkout](#basket-checkout-api-2)) are listed with comments in
+`config.yml`. These apply to the Bukkit/Paper/Folia plugin; Fabric, NeoForge, and the
 proxy platforms keep their built-in checkout text.
 
 New options are added to an existing `config.yml` automatically on startup, so upgrading does not
@@ -435,6 +476,64 @@ tebex.refresh               Reloads store and package info
 | NeoForge | 26.1+ | No | Uses original implementation |
 | BungeeCord | 1.18+ | N/A | Proxy platform |
 | Velocity | 1.16.5+ | N/A | Proxy platform |
+
+
+## Shop API for developers
+
+This fork publishes the store as a Bukkit service, so another plugin can build its own shop
+interface without depending on Tebex internals. The interfaces are in `io.tebex.plugin.api`:
+
+```java
+RegisteredServiceProvider<TebexShop> rsp =
+        Bukkit.getServicesManager().getRegistration(TebexShop.class);
+TebexShop shop = rsp == null ? null : rsp.getProvider();
+
+for (ShopCategory category : shop.categories()) {
+    for (ShopPackage pkg : category.packages()) {
+        String price = shop.formatPrice(pkg.effectivePrice());
+        boolean free = pkg.isFree() && pkg.isClaimable(player);
+    }
+}
+
+ShopPurchase result = shop.purchase(player, packageId);   // same validation as the built-in shops
+```
+
+- Everything returned is an **immutable snapshot**, rebuilt only when the listing refreshes, so
+  reading it on every click is cheap.
+- `purchase()` applies the same checks as the dialog shop (the package must be published,
+  attempts are rate limited, free-package cooldowns are handled), sends the outcome to chat, and
+  delivers the checkout link a moment later.
+- To replace `/buy`, register a `ShopMenuProvider`. Tebex offers the player to it first and falls
+  back to its own shop if it returns false, throws, or the player is on Bedrock.
+- Compile against copies of the interfaces and **do not shade them**: at runtime they must come
+  from Tebex's own classloader, or the services lookup finds nothing. On enable, check that
+  `shop.apiVersion()` is at least the version whose methods you call (`TebexShop.API_VERSION`
+  in the copy you compiled against).
+
+### Basket checkout (API 2)
+
+A shop with a cart can check several packages out at once, so the player pays once:
+
+```java
+if (shop.basketAvailable()) {
+    ShopPurchase result = shop.checkout(player, Arrays.asList(rankId, keyId, keyId)); // two keys
+}
+```
+
+- It needs `headless-token` set (the same one that gives tooltips their descriptions).
+  `basketAvailable()` is false until Tebex has accepted it at a listing refresh; without it, buy
+  packages one at a time with `purchase()`. A list of one package is the same as `purchase()` and
+  works without the token.
+- A package listed twice is bought twice (quantity 2). Free packages, and packages set to
+  "disable quantity" in the Tebex panel (typically ranks), may appear only once:
+  `ShopPackage.allowsMultiple()` says which. At most `TebexShop.MAX_BASKET_ITEMS` (25) items,
+  counting repeats.
+- The basket is validated as a whole, all or nothing, with the same checks as `purchase()`. The
+  rate limit counts it as one attempt.
+- The link arrives in chat a moment later with the usual `messages.checkout` text; the
+  `messages.basket-*` keys cover the refusals. Under the hood it creates a Tebex Headless API
+  basket for the player's username, adds each package, and sends the basket's checkout link. The
+  basket is created by the server, so Tebex sees the server's IP address for it.
 
 ## Resources
 

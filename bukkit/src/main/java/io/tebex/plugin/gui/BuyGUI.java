@@ -1,7 +1,6 @@
 package io.tebex.plugin.gui;
 
 import io.tebex.plugin.BukkitPluginPlatform;
-import io.tebex.plugin.manager.PurchaseGuard;
 import io.tebex.plugin.util.MaterialUtil;
 import io.tebex.sdk.obj.Category;
 import io.tebex.sdk.obj.CategoryPackage;
@@ -112,28 +111,9 @@ public class BuyGUI {
 
                     // Same authorisation as the dialog shop: the chest GUI had no claim
                     // tracking at all, so free packages were unlimited here.
-                    PurchaseGuard.Result authorisation = platform.getPurchaseGuard()
-                            .authorise(categoryPackage.getId(), player.getName());
-
-                    if (!authorisation.getMessage().isEmpty()) {
-                        player.sendMessage(platform.formatMessage(authorisation.getMessage()));
+                    if (platform.startCheckout(player, categoryPackage.getId()).isAllowed()) {
+                        player.closeInventory();
                     }
-
-                    if (!authorisation.isAllowed()) {
-                        return;
-                    }
-
-                    player.closeInventory();
-
-                    // Create Checkout Url
-                    platform.getSDK().createCheckoutUrl(categoryPackage.getId(), player.getName())
-                            .thenAccept(checkout -> {
-                                platform.sendCheckoutLink(player.getName(), checkout.getUrl());
-                            }).exceptionally(ex -> {
-                                player.sendMessage(ChatColor.RED
-                                        + "Failed to create checkout URL. Please contact an administrator.");
-                                return null;
-                            });
                 })));
 
         platform.executeBlocking(() -> subListingGui.open(player));
