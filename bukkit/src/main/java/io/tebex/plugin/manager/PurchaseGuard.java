@@ -1,10 +1,14 @@
 package io.tebex.plugin.manager;
 
 import io.tebex.plugin.BukkitPluginPlatform;
+import io.tebex.plugin.api.TebexShop;
 import io.tebex.sdk.obj.Category;
 import io.tebex.sdk.obj.CategoryPackage;
 import io.tebex.sdk.obj.SubCategory;
 
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -32,6 +36,10 @@ import java.util.concurrent.ConcurrentHashMap;
  *         honoured. {@code free-packages.on-cooldown-action} can make it a hard block
  *         for a store that does not set its own limits.</li>
  * </ol>
+ *
+ * <p>A basket (several packages in one checkout) is authorised as a whole: every package is
+ * checked, the rate limit counts the checkout once, and free claims are recorded only when
+ * the entire basket is allowed.</p>
  */
 public class PurchaseGuard {
     public enum Decision {
@@ -46,8 +54,19 @@ public class PurchaseGuard {
         /** Another purchase attempt from this player arrived moments ago. */
         TOO_FAST,
         /** The listing has not been fetched yet, so nothing can be validated. */
-        LISTING_UNAVAILABLE
+        LISTING_UNAVAILABLE,
+        /** A basket checkout with no packages in it. */
+        EMPTY_BASKET,
+        /** A basket checkout with more than {@link #MAX_BASKET_ITEMS} items. */
+        BASKET_TOO_LARGE,
+        /** A basket holding more than one of a free package, or of one the store sells singly. */
+        QUANTITY_UNAVAILABLE,
+        /** Several packages in one checkout, on a store without a working headless-token. */
+        BASKET_UNAVAILABLE
     }
+
+    /** Most items one basket checkout may hold, counting repeats. Each distinct package is one request to Tebex. */
+    public static final int MAX_BASKET_ITEMS = TebexShop.MAX_BASKET_ITEMS;
 
     /** A decision plus the text to show the player, which either may carry. */
     public static final class Result {
@@ -88,13 +107,59 @@ public class PurchaseGuard {
      * checked and then acted a tick later would reopen the race this exists to close.</p>
      */
     public synchronized Result authorise(int packageId, String playerName) {
+        return authorise(Collections.singletonMap(packageId, 1), playerName);
+    }
+
+    /**
+     * Decides whether this player may start one checkout holding all of these packages, and
+     * records the free-package claims when they may. A package listed more than once is bought
+     * in that quantity; see {@link #quantities}.
+     *
+     * <p>All or nothing: if any package is refused, nothing is recorded. The rate limit counts
+     * the whole basket as one attempt.</p>
+     */
+    public synchronized Result authoriseBasket(List<Integer> packageIds, String playerName) {
+        if (packageIds == null || packageIds.isEmpty()) return refuse(Decision.EMPTY_BASKET);
+        if (packageIds.size() > MAX_BASKET_ITEMS) return refuse(Decision.BASKET_TOO_LARGE);
+        if (packageIds.contains(null)) return refuse(Decision.UNKNOWN_PACKAGE);
+        return authorise(quantities(packageIds), playerName);
+    }
+
+    /**
+     * Package ID to quantity, in the order each package first appears. A package listed twice
+     * is one line with quantity 2, which is how Tebex holds it in a basket too.
+     */
+    public static Map<Integer, Integer> quantities(List<Integer> packageIds) {
+        Map<Integer, Integer> quantities = new LinkedHashMap<>();
+        for (Integer packageId : packageIds) {
+            if (packageId == null) continue;
+            Integer current = quantities.get(packageId);
+            quantities.put(packageId, current == null ? 1 : current + 1);
+        }
+        return quantities;
+    }
+
+    private Result authorise(Map<Integer, Integer> quantities, String playerName) {
         if (playerName == null || playerName.isEmpty()) return refuse(Decision.UNKNOWN_PACKAGE);
 
         List<Category> categories = platform.getStoreCategories();
         if (categories == null || categories.isEmpty()) return refuse(Decision.LISTING_UNAVAILABLE);
 
-        CategoryPackage pkg = findPackage(categories, packageId);
-        if (pkg == null) return refuse(Decision.UNKNOWN_PACKAGE);
+        List<CategoryPackage> packages = new ArrayList<>(quantities.size());
+        for (Map.Entry<Integer, Integer> entry : quantities.entrySet()) {
+            CategoryPackage pkg = findPackage(categories, entry.getKey());
+            if (pkg == null) return refuse(Decision.UNKNOWN_PACKAGE);
+
+            // Tebex refuses these at checkout ("The product isn't purchasable"), after the player
+            // has been told it started, so they are refused here instead. A free package is one
+            // claim per cooldown, so two in one checkout would sidestep on-cooldown-action.
+            if (entry.getValue() > 1 && (pkg.isFree() || platform.getStoreDescriptions().isSingleQuantity(pkg.getId()))) {
+                String name = pkg.getName() == null ? String.valueOf(pkg.getId()) : pkg.getName();
+                return new Result(Decision.QUANTITY_UNAVAILABLE,
+                        messageFor(Decision.QUANTITY_UNAVAILABLE).replace("%package%", name));
+            }
+            packages.add(pkg);
+        }
 
         String key = playerName.toLowerCase(Locale.ROOT);
         long now = System.currentTimeMillis();
@@ -105,7 +170,13 @@ public class PurchaseGuard {
         }
 
         FreePackageTracker tracker = platform.getFreePackageTracker();
-        boolean onCooldown = pkg.isFree() && !tracker.isClaimable(pkg, playerName);
+        boolean onCooldown = false;
+        for (CategoryPackage pkg : packages) {
+            if (pkg.isFree() && !tracker.isClaimable(pkg, playerName)) {
+                onCooldown = true;
+                break;
+            }
+        }
 
         // Rate-limit regardless of the outcome, so a macro cannot hammer the database.
         lastAttempt.put(key, now);
@@ -117,7 +188,9 @@ public class PurchaseGuard {
         // Recorded when the link is issued, which is the only moment the plugin is told
         // about. That makes it a guess rather than a fact, which is why it warns rather
         // than refuses: the store's own package limits are what decide the claim.
-        tracker.recordClaim(pkg, playerName);
+        for (CategoryPackage pkg : packages) {
+            tracker.recordClaim(pkg, playerName);
+        }
 
         if (onCooldown && !"ignore".equals(onCooldownAction())) {
             return new Result(Decision.ALLOWED_ON_COOLDOWN, messageFor(Decision.ALLOWED_ON_COOLDOWN));
@@ -128,6 +201,14 @@ public class PurchaseGuard {
 
     private Result refuse(Decision decision) {
         return new Result(decision, messageFor(decision));
+    }
+
+    /**
+     * A refusal for a reason decided outside this class, such as {@link Decision#BASKET_UNAVAILABLE},
+     * with its configured message. Records nothing.
+     */
+    public Result refusal(Decision decision) {
+        return refuse(decision);
     }
 
     /** The package as published in the listing, or {@code null} if the store has no such ID. */
@@ -178,6 +259,18 @@ public class PurchaseGuard {
             case TOO_FAST:
                 return cfg("messages.purchase-too-fast",
                         "<red>Slow down a moment, then try again.");
+            case EMPTY_BASKET:
+                return cfg("messages.basket-empty",
+                        "<red>Your basket is empty.");
+            case BASKET_TOO_LARGE:
+                return cfg("messages.basket-too-large",
+                        "<red>Your basket has too many items. Remove some and try again.");
+            case QUANTITY_UNAVAILABLE:
+                return cfg("messages.basket-quantity-unavailable",
+                        "<red>%package% can only be bought once per checkout.");
+            case BASKET_UNAVAILABLE:
+                return cfg("messages.basket-unavailable",
+                        "<red>This store cannot check out several packages at once. Buy them one at a time.");
             default:
                 return "";
         }

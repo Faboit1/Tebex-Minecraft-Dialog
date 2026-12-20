@@ -9,6 +9,7 @@ import io.tebex.plugin.manager.SpendTracker;
 import io.tebex.plugin.util.FoliaUtil;
 import io.tebex.plugin.util.MiniMessageUtil;
 import io.tebex.sdk.SDK;
+import io.tebex.sdk.obj.Category;
 import io.tebex.sdk.platform.BasePluginPlatform;
 import io.tebex.sdk.platform.PlatformTelemetry;
 import io.tebex.sdk.platform.PlatformType;
@@ -22,7 +23,9 @@ import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
 
 import java.io.File;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.logging.Level;
@@ -78,6 +81,70 @@ public class BukkitPluginPlatform extends BasePluginPlatform {
                 });
 
         return authorisation;
+    }
+
+    /**
+     * Starts one checkout holding several packages, the basket counterpart of
+     * {@link #startCheckout}: authorises the whole basket at once, tells the player the outcome,
+     * and when allowed sends the checkout link once Tebex has built the basket.
+     *
+     * <p>A single package goes through {@link #startCheckout} unchanged. Anything more needs the
+     * Headless API, so it is refused when {@link #isBasketCheckoutAvailable()} is false.</p>
+     */
+    public PurchaseGuard.Result startBasketCheckout(Player player, List<Integer> requested) {
+        // Copied so a caller that keeps editing its cart cannot change what is being checked out.
+        List<Integer> packageIds = requested == null ? null : new ArrayList<>(requested);
+        if (packageIds != null && packageIds.size() == 1 && packageIds.get(0) != null) {
+            return startCheckout(player, packageIds.get(0));
+        }
+
+        PurchaseGuard.Result authorisation;
+        if (packageIds != null && packageIds.size() > 1 && !isBasketCheckoutAvailable()) {
+            authorisation = purchaseGuard.refusal(PurchaseGuard.Decision.BASKET_UNAVAILABLE);
+        } else {
+            authorisation = purchaseGuard.authoriseBasket(packageIds, player.getName());
+        }
+
+        if (!authorisation.getMessage().isEmpty()) {
+            player.sendMessage(formatMessage(authorisation.getMessage()));
+        }
+
+        if (!authorisation.isAllowed()) {
+            debug("Refused basket checkout of " + packageIds + " for "
+                    + player.getName() + ": " + authorisation.getDecision());
+            return authorisation;
+        }
+
+        String playerName = player.getName();
+        getSDK().createBasketCheckout(getHeadlessToken(), playerName, PurchaseGuard.quantities(packageIds))
+                .thenAccept(url -> sendCheckoutLink(playerName, url))
+                .exceptionally(ex -> {
+                    Throwable cause = ex.getCause() != null ? ex.getCause() : ex;
+                    String reason = cause.getMessage() == null ? "" : cause.getMessage();
+                    warning("Failed to create a basket checkout of " + packageIds + " for " + playerName + ": " + reason,
+                            "Check that headless-token in config.yml is your public webstore identifier, "
+                                    + "and that every package can be bought together.");
+                    String message = plugin.getConfig().getString("messages.basket-failed",
+                            "<red>Could not create your checkout. Please try again, or contact an administrator if it keeps happening.");
+                    if (message != null && !message.isEmpty()) {
+                        sendPlayerMessage(playerName, formatMessage(message.replace("%reason%", reason)));
+                    }
+                    return null;
+                });
+
+        return authorisation;
+    }
+
+    /**
+     * Whether several packages can go into one checkout: a {@code headless-token} is set, the
+     * Headless API has accepted it at the last listing refresh, and the listing is loaded.
+     */
+    public boolean isBasketCheckoutAvailable() {
+        List<Category> categories = getStoreCategories();
+        return isSetup()
+                && categories != null && !categories.isEmpty()
+                && !getHeadlessToken().isEmpty()
+                && getStoreDescriptions().isLoaded();
     }
 
     public SpendTracker getSpendTracker() {

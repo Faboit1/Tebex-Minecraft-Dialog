@@ -658,6 +658,11 @@ public abstract class BasePluginPlatform implements PluginPlatform {
         defaults.put("messages.package-unknown", "<red>That package is not available.");
         defaults.put("messages.listing-unavailable", "<red>The store is still loading. Please try again in a moment.");
         defaults.put("messages.purchase-too-fast", "<red>Slow down a moment, then try again.");
+        defaults.put("messages.basket-empty", "<red>Your basket is empty.");
+        defaults.put("messages.basket-too-large", "<red>Your basket has too many items. Remove some and try again.");
+        defaults.put("messages.basket-quantity-unavailable", "<red>%package% can only be bought once per checkout.");
+        defaults.put("messages.basket-unavailable", "<red>This store cannot check out several packages at once. Buy them one at a time.");
+        defaults.put("messages.basket-failed", "<red>Could not create your checkout. Please try again, or contact an administrator if it keeps happening.");
         defaults.put("free-packages.cooldowns", new LinkedHashMap<String, Object>());
         defaults.put("free-packages.reminder.enabled", true);
         defaults.put("free-packages.reminder.interval-minutes", 10);
@@ -702,10 +707,18 @@ public abstract class BasePluginPlatform implements PluginPlatform {
         return storeDescriptions;
     }
 
+    /**
+     * The configured {@code headless-token}, the store's public webstore identifier, trimmed.
+     * Empty when none is set or this platform has no server config.
+     */
+    public final String getHeadlessToken() {
+        if (!(getPlatformConfig() instanceof ServerPlatformConfig)) return "";
+        String token = ((ServerPlatformConfig) getPlatformConfig()).getHeadlessToken();
+        return token == null ? "" : token.trim();
+    }
+
     public final void refreshListings() {
-        String headlessToken = getPlatformConfig() instanceof ServerPlatformConfig
-                ? ((ServerPlatformConfig) getPlatformConfig()).getHeadlessToken()
-                : null;
+        String headlessToken = getHeadlessToken();
 
         getSDK().getHeadlessDescriptions(headlessToken)
                 .thenAccept(descriptions -> storeDescriptions = descriptions)

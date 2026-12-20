@@ -18,14 +18,17 @@ import io.tebex.sdk.util.Pagination;
 import lombok.Getter;
 import lombok.Setter;
 import okhttp3.OkHttpClient;
+import okhttp3.Response;
 import okhttp3.ResponseBody;
 
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.stream.Collectors;
@@ -39,6 +42,9 @@ public class SDK {
 
     @Setter @Getter
     private String secretKey;
+
+    /** The Tebex Headless API, the public storefront API scoped by the webstore identifier. */
+    private static final String HEADLESS_BASE_URL = "https://headless.tebex.io/api";
 
     private static final Gson GSON = new GsonBuilder()
             .setPrettyPrinting()
@@ -707,7 +713,7 @@ public class SDK {
             return CompletableFuture.completedFuture(StoreDescriptions.empty());
         }
 
-        String url = "https://headless.tebex.io/api/accounts/" + token.trim()
+        String url = HEADLESS_BASE_URL + "/accounts/" + token.trim()
                 + "/categories?includePackages=1";
 
         return request(url, false).sendAsync().thenApply(response -> {
@@ -721,6 +727,7 @@ public class SDK {
 
             Map<Integer, String> categories = new HashMap<>();
             Map<Integer, String> packages = new HashMap<>();
+            Set<Integer> singleQuantity = new HashSet<>();
 
             try {
                 JsonElement body = GSON.fromJson(response.body().string(), JsonElement.class);
@@ -740,7 +747,11 @@ public class SDK {
 
                     for (JsonElement packageElement : categoryPackages.getAsJsonArray()) {
                         if (!packageElement.isJsonObject()) continue;
-                        readDescriptionInto(packageElement.getAsJsonObject(), packages);
+                        JsonObject pkg = packageElement.getAsJsonObject();
+                        readDescriptionInto(pkg, packages);
+                        if (isTrue(pkg, "disable_quantity") && pkg.has("id") && !pkg.get("id").isJsonNull()) {
+                            singleQuantity.add(pkg.get("id").getAsInt());
+                        }
                     }
                 }
             } catch (Throwable e) {
@@ -750,7 +761,7 @@ public class SDK {
 
             platform.debug("Fetched " + categories.size() + " category and " + packages.size()
                     + " package descriptions from the Headless API.");
-            return new StoreDescriptions(categories, packages);
+            return new StoreDescriptions(categories, packages, singleQuantity, true);
         }).exceptionally(throwable -> {
             platform.debug("Headless API request failed: " + throwable.getMessage());
             return StoreDescriptions.empty();
@@ -765,6 +776,125 @@ public class SDK {
         if (description.isEmpty()) return;
 
         target.put(source.get("id").getAsInt(), description);
+    }
+
+    private static boolean isTrue(JsonObject source, String key) {
+        JsonElement value = source.get(key);
+        return value != null && value.isJsonPrimitive() && value.getAsJsonPrimitive().isBoolean()
+                && value.getAsBoolean();
+    }
+
+    /**
+     * Starts one checkout holding several packages, through the Tebex Headless API.
+     *
+     * <p>The plugin API's {@code /checkout} takes a single package, so this creates a Headless
+     * basket for the player instead, adds each package to it in order, and returns the basket's
+     * checkout link. Like {@link #getHeadlessDescriptions}, it is scoped by the public webstore
+     * identifier and sends no secret.</p>
+     *
+     * <p>The basket is created by this server, so Tebex attributes it to the server's IP address
+     * (setting the customer's own IP needs the store's private key, which this plugin does not
+     * have). No complete or cancel URL is set, so the checkout ends on Tebex's own pages.</p>
+     *
+     * @param token    the public webstore identifier, not the secret key
+     * @param username the player's name, as the plugin API checkout uses it
+     * @param packages package ID to quantity, in the order they should appear in the basket
+     * @return the checkout URL; fails with an {@link IOException} carrying Tebex's reason
+     */
+    public CompletableFuture<String> createBasketCheckout(String token, String username, Map<Integer, Integer> packages) {
+        if (token == null || token.trim().isEmpty()) {
+            CompletableFuture<String> future = new CompletableFuture<>();
+            future.completeExceptionally(new IOException("No headless-token is configured."));
+            return future;
+        }
+
+        JsonObject payload = new JsonObject();
+        payload.addProperty("username", username);
+
+        CompletableFuture<JsonObject> basket = request(HEADLESS_BASE_URL + "/accounts/" + token.trim() + "/baskets", false)
+                .withHeader("Accept", "application/json")
+                .withBody(GSON.toJson(payload))
+                .sendAsync()
+                .thenApply(response -> readBasket(response, "create a basket"));
+
+        // One package at a time, so each request sees the basket the previous one returned.
+        for (Map.Entry<Integer, Integer> entry : packages.entrySet()) {
+            final int packageId = entry.getKey();
+            final int quantity = entry.getValue();
+            basket = basket.thenCompose(current -> {
+                JsonObject add = new JsonObject();
+                // The schema types package_id as a string; numeric IDs are accepted for standard packages.
+                add.addProperty("package_id", String.valueOf(packageId));
+                add.addProperty("quantity", quantity);
+
+                return request(HEADLESS_BASE_URL + "/baskets/" + basketIdent(current) + "/packages", false)
+                        .withHeader("Accept", "application/json")
+                        .withBody(GSON.toJson(add))
+                        .sendAsync()
+                        .thenApply(response -> readBasket(response, "add package " + packageId));
+            });
+        }
+
+        return basket.thenApply(current -> {
+            JsonElement links = current.get("links");
+            if (links != null && links.isJsonObject()) {
+                JsonElement checkout = links.getAsJsonObject().get("checkout");
+                if (checkout != null && checkout.isJsonPrimitive() && !checkout.getAsString().isEmpty()) {
+                    return checkout.getAsString();
+                }
+            }
+            throw new CompletionException(new IOException("Tebex returned a basket without a checkout link."));
+        });
+    }
+
+    /** The basket in a Headless API response, or a failure carrying Tebex's own explanation. */
+    private JsonObject readBasket(Response response, String action) {
+        String body;
+        try {
+            ResponseBody responseBody = response.body();
+            body = responseBody == null ? "" : responseBody.string();
+        } catch (IOException e) {
+            throw new CompletionException(new IOException("Could not read the Headless API response to " + action + ": " + e.getMessage()));
+        }
+
+        JsonObject json = null;
+        try {
+            JsonElement parsed = GSON.fromJson(body, JsonElement.class);
+            if (parsed != null && parsed.isJsonObject()) json = parsed.getAsJsonObject();
+        } catch (JsonParseException ignored) {
+            // Reported below as an unexpected response.
+        }
+
+        if (response.code() != 200) {
+            // Errors are problem details: {"status":400,"title":"...","detail":"The selected id is invalid."}
+            String reason = json == null ? "" : firstString(json, "detail", "title");
+            throw new CompletionException(new IOException("Could not " + action + " (HTTP " + response.code() + ")"
+                    + (reason.isEmpty() ? "" : ": " + reason)));
+        }
+
+        JsonElement data = json == null ? null : json.get("data");
+        if (data == null || !data.isJsonObject()) {
+            throw new CompletionException(new IOException("Unexpected Headless API response to " + action + "."));
+        }
+        return data.getAsJsonObject();
+    }
+
+    private static String basketIdent(JsonObject basket) {
+        String ident = firstString(basket, "ident");
+        if (ident.isEmpty()) {
+            throw new CompletionException(new IOException("Tebex returned a basket without an identifier."));
+        }
+        return ident;
+    }
+
+    private static String firstString(JsonObject source, String... keys) {
+        for (String key : keys) {
+            JsonElement value = source.get(key);
+            if (value != null && value.isJsonPrimitive() && !value.getAsString().isEmpty()) {
+                return value.getAsString();
+            }
+        }
+        return "";
     }
 
     public CompletableFuture<Map<Integer, JsonObject>> getPackageExtras() {

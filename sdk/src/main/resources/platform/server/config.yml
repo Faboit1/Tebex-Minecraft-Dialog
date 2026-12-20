@@ -36,6 +36,18 @@ messages:
   package-unknown: "<red>That package is not available."
   listing-unavailable: "<red>The store is still loading. Please try again in a moment."
   purchase-too-fast: "<red>Slow down a moment, then try again."
+  # Basket checkout: several packages paid for at once, offered by shop plugins built on
+  # Tebex's shop API. It needs headless-token below. The link uses the checkout messages above.
+  basket-empty: "<red>Your basket is empty."
+  basket-too-large: "<red>Your basket has too many items. Remove some and try again."
+  # %package% is the package's name. Free packages, and packages set to "disable quantity"
+  # in the Tebex panel, can only be bought once per checkout.
+  basket-quantity-unavailable: "<red>%package% can only be bought once per checkout."
+  # Shown when several packages are checked out but headless-token is empty or not working.
+  basket-unavailable: "<red>This store cannot check out several packages at once. Buy them one at a time."
+  # Shown when Tebex refuses to build the basket. %reason% is Tebex's explanation, which is
+  # also written to the console.
+  basket-failed: "<red>Could not create your checkout. Please try again, or contact an administrator if it keeps happening."
 
 # Public webstore identifier for the Tebex Headless API.
 #

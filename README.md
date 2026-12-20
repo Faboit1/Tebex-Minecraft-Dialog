@@ -49,6 +49,7 @@ This is a fork of the official [Tebex-Minecraft](https://github.com/tebexio/Tebe
 - [Usage and Commands](#usage-and-commands)
 - [Compatibility](#compatibility)
 - [Shop API for developers](#shop-api-for-developers)
+  - [Basket checkout](#basket-checkout-api-2)
 - [Building](#building)
 
 ### Quick start
@@ -413,7 +414,9 @@ messages:
 ```
 
 `%url%` is the checkout link and `%player%` is the player's name. Setting a message to an empty
-string suppresses it. These apply to the Bukkit/Paper/Folia plugin; Fabric, NeoForge, and the
+string suppresses it. The refusal messages (`package-unknown`, `purchase-too-fast`, and the
+`basket-*` ones for [basket checkout](#basket-checkout-api-2)) are listed with comments in
+`config.yml`. These apply to the Bukkit/Paper/Folia plugin; Fabric, NeoForge, and the
 proxy platforms keep their built-in checkout text.
 
 New options are added to an existing `config.yml` automatically on startup, so upgrading does not
@@ -503,8 +506,34 @@ ShopPurchase result = shop.purchase(player, packageId);   // same validation as 
 - To replace `/buy`, register a `ShopMenuProvider`. Tebex offers the player to it first and falls
   back to its own shop if it returns false, throws, or the player is on Bedrock.
 - Compile against copies of the interfaces and **do not shade them**: at runtime they must come
-  from Tebex's own classloader, or the services lookup finds nothing. Check
-  `shop.apiVersion() == TebexShop.API_VERSION` on enable.
+  from Tebex's own classloader, or the services lookup finds nothing. On enable, check that
+  `shop.apiVersion()` is at least the version whose methods you call (`TebexShop.API_VERSION`
+  in the copy you compiled against).
+
+### Basket checkout (API 2)
+
+A shop with a cart can check several packages out at once, so the player pays once:
+
+```java
+if (shop.basketAvailable()) {
+    ShopPurchase result = shop.checkout(player, Arrays.asList(rankId, keyId, keyId)); // two keys
+}
+```
+
+- It needs `headless-token` set (the same one that gives tooltips their descriptions).
+  `basketAvailable()` is false until Tebex has accepted it at a listing refresh; without it, buy
+  packages one at a time with `purchase()`. A list of one package is the same as `purchase()` and
+  works without the token.
+- A package listed twice is bought twice (quantity 2). Free packages, and packages set to
+  "disable quantity" in the Tebex panel (typically ranks), may appear only once:
+  `ShopPackage.allowsMultiple()` says which. At most `TebexShop.MAX_BASKET_ITEMS` (25) items,
+  counting repeats.
+- The basket is validated as a whole, all or nothing, with the same checks as `purchase()`. The
+  rate limit counts it as one attempt.
+- The link arrives in chat a moment later with the usual `messages.checkout` text; the
+  `messages.basket-*` keys cover the refusals. Under the hood it creates a Tebex Headless API
+  basket for the player's username, adds each package, and sends the basket's checkout link. The
+  basket is created by the server, so Tebex sees the server's IP address for it.
 
 ## Resources
 

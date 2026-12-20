@@ -78,8 +78,20 @@ public final class TebexShopService implements TebexShop {
 
     @Override
     public ShopPurchase purchase(Player player, int packageId) {
-        PurchaseGuard.Result result = platform.startCheckout(player, packageId);
+        return toPurchase(platform.startCheckout(player, packageId));
+    }
 
+    @Override
+    public boolean basketAvailable() {
+        return platform.isBasketCheckoutAvailable();
+    }
+
+    @Override
+    public ShopPurchase checkout(Player player, List<Integer> packageIds) {
+        return toPurchase(platform.startBasketCheckout(player, packageIds));
+    }
+
+    private static ShopPurchase toPurchase(PurchaseGuard.Result result) {
         ShopPurchase.Outcome outcome;
         switch (result.getDecision()) {
             case ALLOWED:
@@ -160,12 +172,12 @@ public final class TebexShopService implements TebexShop {
                     List<SubCategory> subs = new ArrayList<>(category.getSubCategories());
                     subs.sort(Comparator.comparingInt(SubCategory::getOrder));
                     for (SubCategory sub : subs) {
-                        CategoryView view = category(sub, category.getId(), Collections.<ShopCategory>emptyList(), packagesById);
+                        CategoryView view = category(sub, category.getId(), Collections.<ShopCategory>emptyList(), packagesById, descriptions);
                         categoriesById.put(view.id, view);
                         subcategories.add(view);
                     }
                 }
-                CategoryView view = category(category, -1, subcategories, packagesById);
+                CategoryView view = category(category, -1, subcategories, packagesById, descriptions);
                 categoriesById.put(view.id, view);
                 top.add(view);
             }
@@ -176,7 +188,7 @@ public final class TebexShopService implements TebexShop {
     }
 
     private CategoryView category(ICategory category, int parentId, List<ShopCategory> subcategories,
-                                  Map<Integer, ShopPackage> packagesById) {
+                                  Map<Integer, ShopPackage> packagesById, StoreDescriptions descriptions) {
         List<ShopPackage> packages = new ArrayList<>();
         if (category.getPackages() != null) {
             List<CategoryPackage> sorted = new ArrayList<>(category.getPackages());
@@ -184,7 +196,7 @@ public final class TebexShopService implements TebexShop {
             for (CategoryPackage pkg : sorted) {
                 PackageView view = new PackageView(platform, pkg, category.getId(),
                         Descriptions.resolve(platform, Descriptions.PACKAGES, pkg.getId(), pkg.getDescription()),
-                        material(pkg.getItemId()));
+                        material(pkg.getItemId()), !descriptions.isSingleQuantity(pkg.getId()));
                 packages.add(view);
                 packagesById.put(view.id(), view);
             }
@@ -256,14 +268,17 @@ public final class TebexShopService implements TebexShop {
         private final int categoryId;
         private final String description;
         private final Material icon;
+        /** False when the store sells it one at a time; free packages are excluded separately. */
+        private final boolean quantityEnabled;
 
         PackageView(BukkitPluginPlatform platform, CategoryPackage source, int categoryId, String description,
-                    Material icon) {
+                    Material icon, boolean quantityEnabled) {
             this.platform = platform;
             this.source = source;
             this.categoryId = categoryId;
             this.description = description;
             this.icon = icon;
+            this.quantityEnabled = quantityEnabled;
         }
 
         @Override public int id() { return source.getId(); }
@@ -276,6 +291,7 @@ public final class TebexShopService implements TebexShop {
         @Override public double effectivePrice() { return source.getEffectivePrice(); }
         @Override public boolean onSale() { return source.hasSale(); }
         @Override public boolean isFree() { return source.isFree(); }
+        @Override public boolean allowsMultiple() { return quantityEnabled && !source.isFree(); }
 
         @Override
         public int discountPercent() {

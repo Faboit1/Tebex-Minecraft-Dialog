@@ -41,4 +41,12 @@ public interface ShopPackage {
      * knows about. The store's own package limits remain the final word at checkout.
      */
     boolean isClaimable(Player player);
+
+    /**
+     * Whether one {@link TebexShop#checkout} may hold more than one of this package. False for
+     * free packages, and for packages the store sells one at a time ("disable quantity" in the
+     * Tebex panel, such as ranks). That setting is read from the Headless API, so without a
+     * {@code headless-token} only free packages read as false. Since API 2.
+     */
+    boolean allowsMultiple();
 }

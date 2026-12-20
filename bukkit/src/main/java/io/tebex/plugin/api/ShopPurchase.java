@@ -1,6 +1,6 @@
 package io.tebex.plugin.api;
 
-/** The outcome of {@link TebexShop#purchase}. */
+/** The outcome of {@link TebexShop#purchase} or {@link TebexShop#checkout}. */
 public interface ShopPurchase {
 
     enum Outcome {
