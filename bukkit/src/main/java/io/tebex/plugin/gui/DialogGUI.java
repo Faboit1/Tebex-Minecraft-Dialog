@@ -20,6 +20,7 @@ import org.bukkit.Material;
 import org.bukkit.entity.Player;
 
 import java.text.DecimalFormat;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 
@@ -52,8 +53,9 @@ public class DialogGUI {
 
         JsonArray actions = new JsonArray();
 
-        categories.sort(Comparator.comparingInt(Category::getOrder));
-        for (Category category : categories) {
+        List<Category> sortedCategories = new ArrayList<>(categories);
+        sortedCategories.sort(Comparator.comparingInt(Category::getOrder));
+        for (Category category : sortedCategories) {
             String displayName = category.getName();
             if (categoryHasFreeForPlayer(category, playerName)) {
                 displayName = freeMarker + displayName;
@@ -124,7 +126,8 @@ public class DialogGUI {
 
         JsonArray actions = new JsonArray();
 
-        foundCategory.getPackages().sort(Comparator.comparingInt(CategoryPackage::getOrder));
+        List<CategoryPackage> sortedPackages = new ArrayList<>(foundCategory.getPackages());
+        sortedPackages.sort(Comparator.comparingInt(CategoryPackage::getOrder));
 
         if (foundCategory instanceof Category) {
             Category cat = (Category) foundCategory;
@@ -146,7 +149,7 @@ public class DialogGUI {
         DecimalFormat decimalFormat = new DecimalFormat("#.##");
         String currencySymbol = platform.getStoreInformation().getStore().getCurrency().getSymbol();
 
-        for (CategoryPackage pkg : foundCategory.getPackages()) {
+        for (CategoryPackage pkg : sortedPackages) {
             double effectivePrice = pkg.getEffectivePrice();
             String priceStr;
             if (pkg.isFree() && isPackageFreeForPlayer(pkg, playerName)) {
@@ -426,14 +429,18 @@ public class DialogGUI {
 
         // The purchase queue check logs on every poll, so full debug drowns this out.
         // gui.dialog.log-json surfaces it on its own without enabling debug at all.
-        String report = "Dialog for " + player.getName()
-                + " [cheesecore=" + CheeseCoreSprites.describe()
-                + ", " + SpriteUtil.describeSupport()
-                + ", " + summarise(dialogJson) + "]: " + json;
-        if (cfgBool("gui.dialog.log-json", false)) {
-            platform.info(report);
-        } else {
-            platform.debug(report);
+        // The report repeats the whole dialog, so it is only built when something will print it.
+        boolean logJson = cfgBool("gui.dialog.log-json", false);
+        if (logJson || platform.getPlatformConfig() == null || platform.getPlatformConfig().isVerbose()) {
+            String report = "Dialog for " + player.getName()
+                    + " [cheesecore=" + CheeseCoreSprites.describe()
+                    + ", " + SpriteUtil.describeSupport()
+                    + ", " + summarise(dialogJson) + "]: " + json;
+            if (logJson) {
+                platform.info(report);
+            } else {
+                platform.debug(report);
+            }
         }
         FoliaUtil.runSync(platform.getPlugin(), () -> {
             Bukkit.dispatchCommand(Bukkit.getConsoleSender(), "dialog show " + player.getName() + " " + json);

@@ -14,6 +14,7 @@ import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemFlag;
 
 import java.text.DecimalFormat;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.stream.Collectors;
@@ -42,9 +43,11 @@ public class BuyGUI {
                         : getConfig().getInt("gui.menu.home.rows"))
                 .create();
 
-        categories.sort(Comparator.comparingInt(Category::getOrder));
+        // copy: the listing is shared by every region thread, so it is never sorted in place
+        List<Category> sortedCategories = new ArrayList<>(categories);
+        sortedCategories.sort(Comparator.comparingInt(Category::getOrder));
 
-        categories.forEach(category -> {
+        sortedCategories.forEach(category -> {
             listingGui.addItem(getCategoryItemBuilder(category).asGuiItem(action -> {
                 action.setCancelled(true);
                 openCategoryMenu(player, category);
@@ -68,7 +71,8 @@ public class BuyGUI {
                 .rows(configRows)
                 .create();
 
-        category.getPackages().sort(Comparator.comparingInt(CategoryPackage::getOrder));
+        List<CategoryPackage> sortedPackages = new ArrayList<>(category.getPackages());
+        sortedPackages.sort(Comparator.comparingInt(CategoryPackage::getOrder));
 
         if (category instanceof Category) {
             Category cat = (Category) category;
@@ -105,7 +109,7 @@ public class BuyGUI {
             // subListingGui.setItem(subListingGui.getRows() * 9 - 5,backItem);
         }
 
-        category.getPackages().forEach(
+        sortedPackages.forEach(
                 categoryPackage -> subListingGui.addItem(getPackageItemBuilder(categoryPackage).asGuiItem(action -> {
                     action.setCancelled(true);
 

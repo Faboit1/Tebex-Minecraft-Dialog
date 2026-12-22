@@ -7,15 +7,47 @@ import org.bukkit.event.Listener;
 import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.inventory.InventoryDragEvent;
 import org.bukkit.inventory.Inventory;
+import org.bukkit.inventory.InventoryHolder;
+
+import java.lang.reflect.Method;
 
 public class InventoryClickListener implements Listener {
+    /** Inventory#getLocation, reflective because the 1.8.8 API we compile against predates it. */
+    private static final Method GET_LOCATION = findGetLocation();
+
+    private static Method findGetLocation() {
+        try {
+            return Inventory.class.getMethod("getLocation");
+        } catch (NoSuchMethodException e) {
+            return null;
+        }
+    }
+
+    /**
+     * The shop's inventories are virtual and have no location. Anything placed in the world is
+     * skipped before getHolder(), which copies the whole block entity (every item in a chest)
+     * each time it is called.
+     */
+    private static boolean isPlacedInWorld(Inventory inventory) {
+        if (GET_LOCATION == null) return false;
+        try {
+            return GET_LOCATION.invoke(inventory) != null;
+        } catch (ReflectiveOperationException e) {
+            return false;
+        }
+    }
+
     @EventHandler
     public void onInventoryClick(InventoryClickEvent event) {
         Inventory inventory = event.getInventory();
-        if (!(inventory.getHolder() instanceof ListingGui)) {
+        if (isPlacedInWorld(inventory)) {
             return;
         }
-        ListingGui listingGui = (ListingGui) inventory.getHolder();
+        InventoryHolder holder = inventory.getHolder();
+        if (!(holder instanceof ListingGui)) {
+            return;
+        }
+        ListingGui listingGui = (ListingGui) holder;
 
         event.setCancelled(true); // Cancel the default click behavior
 
@@ -34,7 +66,7 @@ public class InventoryClickListener implements Listener {
     @EventHandler
     public void onInventoryDrag(InventoryDragEvent event) {
         Inventory inventory = event.getInventory();
-        if (!(inventory.getHolder() instanceof ListingGui)) {
+        if (isPlacedInWorld(inventory) || !(inventory.getHolder() instanceof ListingGui)) {
             return;
         }
 
